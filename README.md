@@ -15,6 +15,7 @@ python3 -m app seed
 python3 -m app demo
 python3 -m app --actor demo-viewer --role viewer search examples/query.json
 python3 -m app --actor demo-viewer --role viewer search examples/dirty-query.json
+python3 -m app --actor demo-viewer --role viewer candidates examples/candidates.json
 python3 -m app operate examples/operation.json --key sample-operation
 python3 -m app --actor demo-viewer --role viewer search examples/after-query.json
 python3 -m app deltas --limit 4
@@ -22,6 +23,7 @@ python3 -m unittest
 ```
 
 正常样例首条结果为 `DOC-MAP:v1:canada`。异常样例命令报告结构化输入错误。
+标题检索接受简称（如 `Maple`、首字母 `ML`）、别名（`Maple Letters`、`枫信`）和常见错拼（如 `Maple Leter`）；候选接口 `candidates`（HTTP `POST /v1/candidates`，别名 `/v1/suggest`）默认返回至多六条候选，标题/别名命中的签约作品优先于正文仅提及书名的长合同。同名但语种不同的合同在带 `language` 的查询中分别解析与答复；缺少语种信号的同名重复仍返回 `ambiguous_work` 供复核。
 可在已配置 pytest 的测试环境中运行 `pytest -q`。
 
 ## 业务流程
@@ -60,15 +62,17 @@ app/                  Python 应用入口、命令和 HTTP 服务
   db.py / schema.py   SQLite WAL 初始化、事务和表约束
   inventory.py        有序输入、软撤回与草稿快照
   postings.py         版本化倒排词项及增量更新
+  catalog_index.py    按发布代次共享的精简快照与子句解析缓存（查询热路径）
   releases.py         发布代次、校验与回滚
   release_checks.py   样例预演及校验签名
-  search.py           请求读取固定代次并分发给领域引擎
+  search.py           请求读取固定代次并分发给领域引擎；候选检索入口
   mutations.py        在同一事务内执行领域操作和重新发布
   feedback.py        曝光与反馈登记
   journal.py         幂等回执和审计事件
   domain/            本业务查询、写入规则与演示数据
     contracts.py    项目约定、演示数据和可用操作
     engine.py       在线检索、推荐或答案选择
+    fuzzy.py        简称/错拼匹配、字段加权排序与同名语种分离
     workflow.py     业务变更校验及生成记录变更
     clauses.py       查询和写入共用的业务规则
 tests/               unittest 业务规则、并发、发布与端到端测试

@@ -1,5 +1,6 @@
 from app.domain.contracts import DEMOS
 from app.domain.engine import evaluate
+from app.domain.fuzzy import candidate_works
 from app.errors import BusinessError, Missing
 from app.jsoncodec import dump, object_value
 from app.policies import get
@@ -31,19 +32,66 @@ def execute(query, rows, policy, context):
     return result
 
 
-def live_search(db, query, actor):
+def live_search(db, query, actor, cache=None):
     query = object_value(query, "query")
     current = active(db)
     if current is None:
         raise Missing("Publish a catalog before searching")
-    rows = checked_snapshot(db, current)
     policy = get(db, current["revision"])
     context = context_for(actor, current, query)
     label = query.get("text", "") or ""
-    if isinstance(label, str):
-        context["lexical_ids"] = lookup(db, current["generation"], label)
-    result = execute(query, [body for _, _, body in rows], policy, context)
+    if cache is not None:
+        # One immutable generation snapshot for the whole answer; the cache only
+        # swaps after a committed publication, so concurrent readers never see a
+        # half-published index and a failed publish keeps the previous snapshot.
+        snapshot = cache.get(db, current)
+        context["work_catalog"] = snapshot.work_catalog
+        context["parsed_clause_loader"] = snapshot.parsed_clauses
+        rows = snapshot.contract_records
+    else:
+        rows = [body for _, _, body in checked_snapshot(db, current)]
+        if isinstance(label, str):
+            context["lexical_ids"] = lookup(db, current["generation"], label)
+    result = execute(query, rows, policy, context)
     return {**result, "generation": current["generation"], "revision": current["revision"],
+            "snapshot": current["checksum"]}
+
+
+def candidate_query(payload):
+    """Accept both a bare query object and the ``{"query": {...}}`` envelope."""
+    payload = object_value(payload, "candidate request")
+    inner = payload.get("query")
+    if isinstance(inner, dict):
+        return inner
+    return payload
+
+
+def candidate_search(db, payload, actor, cache=None):
+    query = candidate_query(payload)
+    text = query.get("text", "")
+    if not isinstance(text, str) or not text.strip() or len(text) > 200:
+        raise BusinessError("candidate text must be a short title of 1–200 characters")
+    language = query.get("language")
+    if language is not None and (not isinstance(language, str) or not language):
+        raise BusinessError("language must be a known distribution language")
+    limit = query.get("limit", 6)
+    if type(limit) is not int or not 1 <= limit <= 20:
+        raise BusinessError("limit must be an integer from 1 through 20")
+    current = active(db)
+    if current is None:
+        raise Missing("Publish a catalog before searching")
+    policy = get(db, current["revision"])
+    if language is not None and language not in policy["languages"]:
+        raise BusinessError(f"unknown distribution language: {language}")
+    if cache is not None:
+        snapshot = cache.get(db, current)
+        candidates = snapshot.work_catalog.search(text, language=language, limit=limit)
+    else:
+        rows = [body for _, _, body in checked_snapshot(db, current)]
+        candidates = candidate_works(rows, text, language=language, limit=limit)
+    return {"query": {"text": text, **({"language": language} if language else {})},
+            "candidates": candidates, "count": len(candidates),
+            "generation": current["generation"], "revision": current["revision"],
             "snapshot": current["checksum"]}
 
 

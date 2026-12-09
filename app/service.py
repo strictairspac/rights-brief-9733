@@ -1,30 +1,55 @@
 from app import deltas, feedback, inventory, journal, observability, policies, release_checks, releases
 from app.access import Actor
+from app.catalog_index import CatalogCache
 from app.db import Store
 from app.domain.contracts import COMMANDS, DEMOS, OTHER_POLICY, POLICY, PROFILE, RECORDS
 from app.errors import BusinessError
 from app.jsoncodec import integer, object_value
+import logging
 import platform
 from app.mutations import operate
-from app.search import live_search
+from app.search import candidate_search, live_search
+
+LOG = logging.getLogger("app.service")
 
 
 class CatalogService:
     def __init__(self, database):
         self.store = Store(database)
         self.store.initialize()
+        self.catalog_cache = CatalogCache()
+
+    def warm_cache(self):
+        """Build the shared snapshot for the live generation outside a request.
+
+        Keeps the one-time large-catalog scan out of measured query latency.
+        Best effort: the next search builds lazily and reports real errors.
+        """
+        try:
+            with self.store.transaction() as db:
+                current = releases.active(db)
+                if current is not None:
+                    # Building the shared work catalog is the one-time scan; clause
+                    # parsing stays per resolved contract and is cached by the
+                    # snapshot's per-contract parse cache.
+                    self.catalog_cache.get(db, current)
+        except Exception:  # pragma: no cover - warming is an optimization
+            LOG.debug("snapshot warm-up failed", exc_info=True)
 
     def seed(self):
         with self.store.transaction(write=True) as db:
             current = releases.active(db)
             if current is not None:
-                return {"created": False, **current}
-            inventory.ingest(db, [{"id": row["id"], "sequence": 1, "record": row} for row in RECORDS])
-            revision = policies.stage(db, POLICY, "seed")["revision"]
-            alternate = policies.stage(db, OTHER_POLICY, "seed")["revision"]
-            release = releases.publish(db, revision, 0, "seed", "seed")
-            journal.append(db, "seed", "seed", release["generation"], {"alternate_revision": alternate})
-            return {"created": True, **release}
+                result = {"created": False, **current}
+            else:
+                inventory.ingest(db, [{"id": row["id"], "sequence": 1, "record": row} for row in RECORDS])
+                revision = policies.stage(db, POLICY, "seed")["revision"]
+                alternate = policies.stage(db, OTHER_POLICY, "seed")["revision"]
+                release = releases.publish(db, revision, 0, "seed", "seed")
+                journal.append(db, "seed", "seed", release["generation"], {"alternate_revision": alternate})
+                result = {"created": True, **release}
+        self.warm_cache()
+        return result
 
     def profile(self):
         return {**PROFILE, "operations": COMMANDS, "sample_queries": [item[0] for item in DEMOS]}
@@ -46,10 +71,15 @@ class CatalogService:
         if type(observe) is not bool:
             raise BusinessError("observe must be boolean")
         with self.store.transaction(write=observe) as db:
-            result = live_search(db, query, actor)
+            result = live_search(db, query, actor, cache=self.catalog_cache)
             if observe:
                 result["impression_id"] = feedback.expose(db, actor.name, result["generation"], result)
             return result
+
+    def candidates(self, actor, payload):
+        actor.require("search")
+        with self.store.transaction() as db:
+            return candidate_search(db, payload, actor, cache=self.catalog_cache)
 
     def preview(self, actor, payload):
         actor.require("preview")
@@ -103,7 +133,12 @@ class CatalogService:
                 journal.append(db, actor.name, action, current["generation"] if current else None,
                                {"result": {name: item for name, item in output.items() if name != "response"}})
                 return output
-            return journal.once(db, actor.name, key, action, body, apply)
+            result = journal.once(db, actor.name, key, action, body, apply)
+        # The publication transaction is committed; refresh the shared snapshot
+        # before the edit response returns so query latency stays on the hot path.
+        if action in {"publish", "rollback", "operate"}:
+            self.warm_cache()
+        return result
 
     def demo(self):
         self.seed()

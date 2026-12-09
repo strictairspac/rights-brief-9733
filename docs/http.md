@@ -7,7 +7,8 @@
 |---|---|---|
 | GET | /healthz | 运行时版本、SQLite 日志模式和当前发布 |
 | GET | /v1/profile | 项目场景、查询样例和操作名称 |
-| POST | /v1/search | query 对象和可选 observe 布尔值，记录曝光后返回 impression_id |
+| POST | /v1/search | query 对象和可选 observe 布尔值，记录曝光后返回 impression_id；标题支持简称与错拼，同名不同语种按 query.language 分别解析 |
+| POST | /v1/candidates | `{"text": "简称或错拼", "language"?: "en|fr|zh", "limit"?: 1..20}`（也接受 `{"query": {...}}` 信封）；返回至多 6 个按标题相关度排序的签约作品候选，正文仅提及书名的长合同排在标题命中之后。`/v1/suggest` 为同义别名 |
 | POST | /v1/feedback | impression_id、item_id、event |
 | GET | /v1/deltas | after、ceiling、limit，游标页只含变更元数据 |
 | GET | /v1/releases | 版本、策略摘要和草稿状态 |

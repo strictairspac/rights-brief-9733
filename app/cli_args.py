@@ -20,6 +20,9 @@ def parser():
     search = commands.add_parser("search", help="Run a query from JSON")
     search.add_argument("input")
     search.add_argument("--observe", action="store_true")
+    candidates = commands.add_parser("candidates", aliases=["suggest"],
+                                     help="List ranked title candidates for an abbreviation or misspelling")
+    candidates.add_argument("input")
     preview = commands.add_parser("preview", help="Preview a staged policy on a draft snapshot")
     preview.add_argument("input")
     for name in ("ingest", "stage", "publish", "rollback", "operate"):

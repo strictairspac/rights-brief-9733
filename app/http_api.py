@@ -72,28 +72,19 @@ class Handler(BaseHTTPRequestHandler):
 
 class LimitedServer(ThreadingHTTPServer):
     daemon_threads = True
-    request_queue_size = 32
+    request_queue_size = 128
 
     def __init__(self, address, handler):
         from threading import BoundedSemaphore
-        self.slots = BoundedSemaphore(24)
+        # At least the 32-query concurrency target plus headroom for health and
+        # admin calls; acquisition happens inside the worker thread so a burst
+        # queues instead of having its socket closed by the accept loop.
+        self.slots = BoundedSemaphore(64)
         super().__init__(address, handler)
 
-    def process_request(self, request, address):
-        if not self.slots.acquire(blocking=False):
-            self.shutdown_request(request)
-            return
-        try:
-            super().process_request(request, address)
-        except BaseException:
-            self.slots.release()
-            raise
-
     def process_request_thread(self, request, address):
-        try:
+        with self.slots:
             super().process_request_thread(request, address)
-        finally:
-            self.slots.release()
 
 
 def create_server(address, service, tokens):
